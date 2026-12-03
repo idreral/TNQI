@@ -43,8 +43,21 @@
         {% block aside %}{% include 'side_menu.html' %}{% endblock %}
       </div>
       <div class="page" style="width:100%">
-        {% block content %}{% endblock %}
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flash-container" style="margin-bottom: 15px;">
+        {% for category, message in messages %}
+          <div style="padding: 8px 12px; margin-bottom: 8px; border-radius: 4px;
+                      border: 1px solid {% if category == 'error' %}#b33{% else %}#2a7{% endif %};
+                      background: {% if category == 'error' %}#3a1a1a{% else %}#1a3a1a{% endif %};">
+            {{ message }}
+          </div>
+        {% endfor %}
       </div>
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</div>
     </div>
   </body>
 </html>

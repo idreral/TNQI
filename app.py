@@ -214,6 +214,74 @@ def upload():
     tags = Tag.query.order_by(Tag.name).all()
     return render_template('upload.html', tags=tags)
 
+@app.route('/bulk-upload', methods=['GET', 'POST'])
+def bulk_upload():
+    if request.method == 'POST':
+        files = request.files.getlist('files')
+        selected_tags = request.form.getlist('tags')
+        title_mode = request.form.get('title_mode', 'filename')
+        title_prefix = request.form.get('title_prefix', '').strip()
+
+        if not files or all(not f or not f.filename for f in files):
+            flash('No files selected.', 'error')
+            return redirect(url_for('bulk_upload'))
+
+        image_exts = {'jpg', 'jpeg', 'png', 'webp', 'bmp', 'tiff', 'gif'}
+        success_count = 0
+        failed = []
+
+        for file in files:
+            if not file or not file.filename:
+                continue
+            try:
+                if '.' not in file.filename:
+                    raise ValueError("File has no extension")
+                file_ext = file.filename.rsplit('.', 1)[-1].lower()
+
+                name_uuid = uuid.uuid4().hex
+                unique_filename = f"{name_uuid}.{file_ext}"
+                file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
+                file.save(file_path)
+
+                original_name = file.filename.rsplit('.', 1)[0]
+                if title_mode == 'prefix' and title_prefix:
+                    title = f"{title_prefix} {original_name}"
+                else:
+                    title = original_name
+                title = (title.strip() or "Untitled")[:100]
+
+                file_type = 'image' if file_ext in image_exts else 'video'
+                new_content = Content(title=title, file_path=file_path, file_type=file_type)
+
+                if file_type == 'image':
+                    output_file = os.path.join(app.config['PREVIEW_FOLDER'], f"{name_uuid}.png")
+                    create_image_preview(file_path, output_file)
+                else:
+                    output_file = os.path.join(app.config['PREVIEW_FOLDER'], f"{name_uuid}.gif")
+                    create_video_preview(file_path, output_file)
+
+                for tag_id in selected_tags:
+                    tag = Tag.query.get(tag_id)
+                    if tag:
+                        new_content.tags.append(tag)
+
+                db.session.add(new_content)
+                success_count += 1
+            except Exception as e:
+                failed.append((file.filename, str(e)))
+
+        db.session.commit()
+
+        if success_count:
+            flash(f'Successfully uploaded {success_count} file(s).', 'success')
+        for fname, err in failed:
+            flash(f'Failed to upload {fname}: {err}', 'error')
+
+        return redirect(url_for('bulk_upload'))
+
+    tags = Tag.query.order_by(Tag.name).all()
+    return render_template('bulk_upload.html', tags=tags)
+
 @app.route('/tags-manager', methods=['GET', 'POST'])
 def manage_tags():
     if request.method == 'POST':

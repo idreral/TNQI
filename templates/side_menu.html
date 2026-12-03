@@ -49,5 +49,12 @@
         <a href="{{ url_for('sort_page') }}">Sort</a>
       {% endif %}
     </li>
+    <li>
+  {% if request.endpoint == 'bulk_upload' %}
+    <span>Bulk upload</span>
+  {% else %}
+    <a href="{{ url_for('bulk_upload') }}">Bulk upload</a>
+  {% endif %}
+</li>
   </ul>
 </nav>
