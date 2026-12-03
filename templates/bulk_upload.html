@@ -1,55 +1,49 @@
 {% extends 'base.html' %}
 {% block page_name %}Bulk upload{% endblock %}
-
 {% block content %}
   <h2>Bulk Upload</h2>
-
   <form action="{{ url_for('bulk_upload') }}" method="post" enctype="multipart/form-data">
-    <div style="margin-bottom: 15px;">
-      <label style="display:block; margin-bottom: 5px;">
+    <div style="margin-bottom:15px;">
+      <label style="display:block; margin-bottom:5px;">
         <strong>Select files</strong> (multiple allowed, images &amp; videos):
       </label>
       <input type="file" name="files" multiple required accept="image/*,video/*"
-             style="padding: 6px; border: 1px solid #444; border-radius: 4px;
-                    background: #2a2a2a; color: #D8D8D8;">
+             style="padding:6px; border:1px solid #444; border-radius:4px;
+                    background:#2a2a2a; color:#D8D8D8;">
     </div>
+    <div id="file-preview" style="margin-bottom:15px; font-size:13px;"></div>
 
-    <div id="file-preview" style="margin-bottom: 15px; font-size: 13px;"></div>
-
-    <fieldset style="border: 1px solid #444; border-radius: 6px;
-                     padding: 12px; margin-bottom: 15px;">
-      <legend style="padding: 0 6px;">Titles</legend>
-      <label style="margin-right: 15px;">
-        <input type="radio" name="title_mode" value="filename" checked>
-        Use filename
+    <fieldset style="border:1px solid #444; border-radius:6px; padding:12px;
+                     margin-bottom:15px;">
+      <legend style="padding:0 6px;">Titles</legend>
+      <label style="margin-right:15px;">
+        <input type="radio" name="title_mode" value="filename" checked> Use filename
       </label>
-      <label style="margin-right: 15px;">
-        <input type="radio" name="title_mode" value="prefix">
-        Prefix + filename
+      <label style="margin-right:15px;">
+        <input type="radio" name="title_mode" value="prefix"> Prefix + filename
       </label>
       <input type="text" name="title_prefix" placeholder="e.g. Vacation"
-             style="padding: 5px 8px; background: #1a1a1a; color: #D8D8D8;
-                    border: 1px solid #444; border-radius: 4px;">
+             style="padding:5px 8px; background:#1a1a1a; color:#D8D8D8;
+                    border:1px solid #444; border-radius:4px;">
     </fieldset>
 
-    <fieldset style="border: 1px solid #444; border-radius: 6px; padding: 12px;
-                     margin-bottom: 15px;">
-      <legend style="padding: 0 6px;">Tags (applied to all files)</legend>
-      <div style="max-height: 260px; overflow-y: auto;">
-        {% for tag in tags|sort(attribute='name') %}
-          <label style="display: block; padding: 2px 0;">
+    <fieldset style="border:1px solid #444; border-radius:6px; padding:12px;
+                     margin-bottom:15px;">
+      <legend style="padding:0 6px;">Tags (applied to all files)</legend>
+      <div style="max-height:260px; overflow-y:auto;">
+        {% for tag, depth in tags %}
+          <label style="display:block; padding:2px 0; padding-left:{{ depth * 18 }}px;">
             <input type="checkbox" name="tags" value="{{ tag.id }}"> {{ tag.name }}
           </label>
         {% endfor %}
       </div>
     </fieldset>
 
-    <button type="submit" style="padding: 8px 18px; background: #007bff;
-            color: white; border: none; border-radius: 4px; cursor: pointer;">
+    <button type="submit" style="padding:8px 18px; background:#007bff;
+            color:white; border:none; border-radius:4px; cursor:pointer;">
       Upload All
     </button>
-    <a href="{{ url_for('index') }}"
-       style="margin-left: 15px; color: #D8D8D8;">Cancel</a>
+    <a href="{{ url_for('index') }}" style="margin-left:15px; color:#D8D8D8;">Cancel</a>
   </form>
 
   <script>

@@ -1,15 +1,27 @@
 {% extends 'base.html' %}
-
 {% block page_name %}Upload new content{% endblock %}
-
 {% block content %}
+  <form method="get" action="{{ url_for('upload') }}" style="margin-bottom:12px;">
+    <label>Sort tags by:
+      <select name="sort" onchange="this.form.submit()"
+              style="padding:4px 8px; background:#1a1a1a; color:#D8D8D8;
+                     border:1px solid #444; border-radius:4px;">
+        <option value="hierarchy" {% if sort_by == 'hierarchy' %}selected{% endif %}>Hierarchy</option>
+        <option value="name" {% if sort_by == 'name' %}selected{% endif %}>Name (natural)</option>
+        <option value="id" {% if sort_by == 'id' %}selected{% endif %}>ID</option>
+      </select>
+    </label>
+  </form>
+
   <form action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data">
     <input type="text" name="title" placeholder="Title">
     <input type="file" name="file" required>
     <button type="submit">Upload</button>
     <p>Select tags:</p>
-    {% for tag in tags|sort(attribute='name') %}
-      <input type="checkbox" name="tags" value="{{ tag.id }}"> {{ tag.name }}<br>
+    {% for tag, depth in tags %}
+      <label style="display:block; padding-left:{{ depth * 20 }}px;">
+        <input type="checkbox" name="tags" value="{{ tag.id }}"> {{ tag.name }}
+      </label>
     {% endfor %}
   </form>
 {% endblock %}

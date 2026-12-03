@@ -38,7 +38,7 @@
                 <span class="badge">ID: {{ content.id }}</span>
                 <p>{{ content.title }}</p>
                 <p>Rating: {{ content.rating }}</p>
-                <p>Tags: {{ content.tags|map(attribute='name')|join(', ') }}</p>
+                <p>Tags: {{ content.tags|leaves|map(attribute='name')|join(', ') }}</p>
             </div>
             {% endfor %}
         </div>

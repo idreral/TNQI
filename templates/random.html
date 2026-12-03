@@ -57,52 +57,104 @@
         }
 
         // === Редактирование тегов ===
-        function openEditTagsModal(contentId) {
-            let modal = document.getElementById("editTagsModal");
-            modal.style.display = "block";
+let allTags = [];   // кеш тегов с иерархией
 
-            let tagsContainer = document.getElementById("tagsContainer");
-            tagsContainer.innerHTML = "";
+function getAncestors(tagId, tags) {
+    const map = {};
+    tags.forEach(t => map[t.id] = t);
+    const result = [];
+    let cur = map[tagId];
+    while (cur && cur.parent_id) {
+        result.push(cur.parent_id);
+        cur = map[cur.parent_id];
+    }
+    return result;
+}
 
-            fetch(`/tags?content_id=${contentId}`)
-                .then(response => response.json())
-                .then(data => {
-                    data.tags.forEach(tag => {
-                        let checkbox = document.createElement("input");
-                        checkbox.type = "checkbox";
-                        checkbox.name = "tags";
-                        checkbox.value = tag.id;
-                        if (data.content_tags.includes(tag.id)) {
-                            checkbox.checked = true;
-                        }
+function getDescendants(tagId, tags) {
+    const result = [];
+    const stack = [tagId];
+    while (stack.length) {
+        const cur = stack.pop();
+        tags.forEach(t => {
+            if (t.parent_id === cur) {
+                result.push(t.id);
+                stack.push(t.id);
+            }
+        });
+    }
+    return result;
+}
 
-                        let label = document.createElement("label");
-                        label.appendChild(checkbox);
-                        label.appendChild(document.createTextNode(" " + tag.name));
+function openEditTagsModal(contentId) {
+    let modal = document.getElementById("editTagsModal");
+    modal.style.display = "block";
+    let tagsContainer = document.getElementById("tagsContainer");
+    tagsContainer.innerHTML = "";
 
-                        tagsContainer.appendChild(label);
-                        tagsContainer.appendChild(document.createElement("br"));
-                    });
-                });
+    fetch(`/tags?content_id=${contentId}`)
+        .then(response => response.json())
+        .then(data => {
+            allTags = data.tags;
+            data.tags.forEach(tag => {
+                let checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.name = "tags";
+                checkbox.value = tag.id;
+                if (data.content_tags.includes(tag.id)) checkbox.checked = true;
 
-            document.getElementById("editTagsForm").onsubmit = function(event) {
-                event.preventDefault();
-                let formData = new FormData(this);
-                fetch(`/edit_tags/${contentId}`, {
-                    method: "POST",
-                    body: formData
-                })
-                .then(response => response.json())
-                .then(data => {
-                    if (data.success) {
-                        document.getElementById("content-tags-display").textContent =
-                            "Tags: " + data.updated_tags.join(", ");
-                        closeEditTagsModal();
+                // Каскадная логика
+                checkbox.addEventListener("change", () => {
+                    if (!checkbox.checked) {
+                        // снимаем всех потомков
+                        const desc = getDescendants(tag.id, allTags);
+                        desc.forEach(id => {
+                            const cb = document.querySelector(`#tagsContainer input[value="${id}"]`);
+                            if (cb) cb.checked = false;
+                        });
+                    } else {
+                        // ставим всех предков
+                        const anc = getAncestors(tag.id, allTags);
+                        anc.forEach(id => {
+                            const cb = document.querySelector(`#tagsContainer input[value="${id}"]`);
+                            if (cb) cb.checked = true;
+                        });
                     }
                 });
-            };
-        }
 
+                let label = document.createElement("label");
+                label.style.display = "block";
+                label.style.paddingLeft = (tag.depth * 18) + "px";
+                if (tag.depth > 0) {
+                    const pre = document.createElement("span");
+                    pre.style.color = "#666";
+                    pre.textContent = "└ ";
+                    label.appendChild(pre);
+                }
+                label.appendChild(checkbox);
+                label.appendChild(document.createTextNode(" " + tag.name));
+
+                tagsContainer.appendChild(label);
+            });
+        });
+
+    document.getElementById("editTagsForm").onsubmit = function(event) {
+        event.preventDefault();
+        let formData = new FormData(this);
+        fetch(`/edit_tags/${contentId}`, {
+            method: "POST",
+            body: formData
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.success) {
+                document.getElementById("content-tags-display").textContent =
+                    "Tags: " + data.updated_tags.join(", ");
+                closeEditTagsModal();
+            }
+        });
+    };
+}
         function closeEditTagsModal() {
             document.getElementById("editTagsModal").style.display = "none";
         }
@@ -436,7 +488,7 @@
                 <h2 id="content-title-display">{{ main_content.title }}</h2>
                 <p id="rating-display">Rating: {{ main_content.rating }}</p>
                 <p id="content-tags-display">
-                    Tags: {% for tag in main_content.tags|sort(attribute='name') %}{{ tag.name }}{% if not loop.last %}, {% endif %}{% endfor %}
+                  Tags: {% for tag in main_content.tags|leaves %}{{ tag.name }}{% if not loop.last %}, {% endif %}{% endfor %}
                 </p>
             </div>
 

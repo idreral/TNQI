@@ -1,22 +1,22 @@
 from flask import Flask, render_template, request, redirect, url_for, jsonify, flash, send_file, abort
-from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.sql import func
 import numpy as np
 from PIL import Image
-from pathlib import Path
 import os
+import re
 import uuid
 import cv2
 import time
-from collections import defaultdict
-from scipy import stats
 from recsys.recsys import *
 from extensions import db
 from models import Content, Tag, content_tags
 
 app = Flask(__name__)
 
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///content.db'
+basedir = os.path.abspath(os.path.dirname(__file__))
+app.config['SQLALCHEMY_DATABASE_URI'] = (
+    f'sqlite:///{os.path.join(basedir, "instance", "content.db")}'
+)
 app.config['UPLOAD_FOLDER'] = 'static/uploads'
 app.config['PREVIEW_FOLDER'] = 'static/uploads/preview'
 app.config['SECRET_KEY'] = 'secretkey'
@@ -24,40 +24,126 @@ app.config['SECRET_KEY'] = 'secretkey'
 db.init_app(app)
 
 ip = "127.0.0.1"
-
 PREVIEW_SIZE = (200, 200)
 GIF_DURATION = 5
+
+
+# ---------- Хелперы иерархии тегов ----------
+
+def natural_sort_key(s):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r'(\d+)', str(s))]
+
+
+def natural_sort_filter(iterable, attribute=None, reverse=False):
+    def key(x):
+        val = getattr(x, attribute) if attribute else x
+        return natural_sort_key(val)
+    return sorted(iterable, key=key, reverse=reverse)
+
+
+def get_ancestor_tags(tag):
+    """Список предков от корня к родителю (сам тег не входит)."""
+    result = []
+    current = tag.parent
+    while current is not None:
+        result.append(current)
+        current = current.parent
+    result.reverse()
+    return result
+
+
+def get_ancestor_ids(tag):
+    return [t.id for t in get_ancestor_tags(tag)]
+
+
+def get_descendant_tags(tag):
+    result = []
+    stack = list(tag.children)
+    while stack:
+        t = stack.pop()
+        result.append(t)
+        stack.extend(t.children)
+    return result
+
+
+def get_descendant_ids(tag):
+    return [t.id for t in get_descendant_tags(tag)]
+
+
+def flatten_tag_tree(tags):
+    """Список (tag, depth) в порядке дерева, дети — natural sort."""
+    by_parent = {}
+    for t in tags:
+        by_parent.setdefault(t.parent_id, []).append(t)
+    for children in by_parent.values():
+        children.sort(key=lambda t: natural_sort_key(t.name))
+
+    result = []
+
+    def walk(parent_id, depth):
+        for t in by_parent.get(parent_id, []):
+            result.append((t, depth))
+            walk(t.id, depth + 1)
+
+    walk(None, 0)
+    return result
+
+
+def get_leaf_tags(tags):
+    """Оставляем только «листья»: теги, у которых в этом наборе нет потомков."""
+    tag_ids = {t.id for t in tags}
+    ancestors_in_set = set()
+    for t in tags:
+        for a in get_ancestor_tags(t):
+            if a.id in tag_ids:
+                ancestors_in_set.add(a.id)
+    leaves = [t for t in tags if t.id not in ancestors_in_set]
+    return sorted(leaves, key=lambda t: natural_sort_key(t.name))
+
+
+def add_ancestors_to_content(content):
+    """Добавляет контенту всех предков его тегов."""
+    current_ids = {t.id for t in content.tags}
+    to_add = []
+    for tag in list(content.tags):
+        for anc in get_ancestor_tags(tag):
+            if anc.id not in current_ids:
+                to_add.append(anc)
+                current_ids.add(anc.id)
+    for anc in to_add:
+        content.tags.append(anc)
+
+
+app.jinja_env.filters['natural_sort'] = natural_sort_filter
+app.jinja_env.filters['leaves'] = get_leaf_tags
+
+
+# ---------- Обработка медиа (без изменений) ----------
 
 def create_image_preview(image_path, output_path):
     try:
         image = Image.open(image_path).convert("RGBA")
         image.thumbnail(PREVIEW_SIZE, Image.LANCZOS)
-        
-        # Создаем новое изображение с прозрачным фоном
         preview = Image.new("RGBA", PREVIEW_SIZE, (0, 0, 0, 0))
         x_offset = (PREVIEW_SIZE[0] - image.width) // 2
         y_offset = (PREVIEW_SIZE[1] - image.height) // 2
         preview.paste(image, (x_offset, y_offset))
-        
         preview.save(output_path, "PNG")
         print(f"Создано превью для {image_path}")
     except Exception as e:
         print(f"Ошибка обработки изображения {image_path}: {e}")
+
 
 def create_video_preview(video_path, output_path):
     try:
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             raise Exception("Не удалось открыть видео")
-        
         fps = cap.get(cv2.CAP_PROP_FPS)
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         duration = frame_count / fps if fps > 0 else 0
-        
-        # Определяем коэффициент ускорения
         speed_factor = max(1, duration / GIF_DURATION)
         frame_interval = int(speed_factor)
-        
         frames = []
         count = 0
         while True:
@@ -68,30 +154,22 @@ def create_video_preview(video_path, output_path):
                 frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGBA)
                 frame = Image.fromarray(frame)
                 frame.thumbnail(PREVIEW_SIZE, Image.LANCZOS)
-                
-                # Создаем кадр с прозрачным фоном
                 preview_frame = Image.new("RGBA", PREVIEW_SIZE, (0, 0, 0, 0))
                 x_offset = (PREVIEW_SIZE[0] - frame.width) // 2
                 y_offset = (PREVIEW_SIZE[1] - frame.height) // 2
                 preview_frame.paste(frame, (x_offset, y_offset))
                 frames.append(preview_frame)
             count += 1
-        
         if frames:
-            frames[0].save(
-                output_path,
-                save_all=True,
-                append_images=frames[1:],
-                duration=42,  # Устанавливаем фиксированное время кадра (1000/24 ≈ 42 мс)
-                loop=0
-            )
+            frames[0].save(output_path, save_all=True, append_images=frames[1:],
+                           duration=42, loop=0)
             print(f"Создано превью для {video_path}")
         cap.release()
     except Exception as e:
         print(f"Ошибка обработки видео {video_path}: {e}")
 
+
 def build_filter_query(tag_ids, mode):
-    """Возвращает базовый запрос Content, отфильтрованный по списку тегов с учётом режима."""
     query = Content.query
     if not tag_ids:
         return query
@@ -118,15 +196,18 @@ def build_filter_query(tag_ids, mode):
         )
         query = query.join(subquery, Content.id == subquery.c.id)
     elif mode == 'exclude':
-        excluded_subquery = (
+        excluded = (
             db.session.query(Content.id)
             .join(content_tags, Content.id == content_tags.c.content_id)
             .filter(content_tags.c.tag_id.in_(tag_ids))
             .distinct()
             .subquery()
         )
-        query = query.filter(Content.id.notin_(excluded_subquery))
+        query = query.filter(Content.id.notin_(excluded))
     return query
+
+
+# ---------- Маршруты ----------
 
 @app.route('/search')
 def index():
@@ -135,36 +216,33 @@ def index():
     per_page = 20
     mode = request.args.get('mode', 'strict')
 
-    # Основной запрос с текущими выбранными тегами
     main_query = build_filter_query(selected_tags, mode)
-    total = main_query.count()  # общее количество до пагинации
-
-    # Пагинация
-    pagination = main_query.order_by(Content.rating.desc()).paginate(page=page, per_page=per_page, error_out=False)
+    total = main_query.count()
+    pagination = main_query.order_by(Content.rating.desc()).paginate(
+        page=page, per_page=per_page, error_out=False
+    )
     contents = pagination.items
 
-    # Считаем для каждого тега количество при добавлении
     all_tags = Tag.query.all()
+    flat_tags = flatten_tag_tree(all_tags)
     tag_counts = {}
     for tag in all_tags:
         if tag.id in selected_tags:
-            # Тег уже выбран – количество не изменится
             tag_counts[tag.id] = total
         else:
-            # Добавляем этот тег к текущему набору
-            new_tags = selected_tags + [tag.id]
-            new_query = build_filter_query(new_tags, mode)
+            new_query = build_filter_query(selected_tags + [tag.id], mode)
             tag_counts[tag.id] = new_query.count()
 
     return render_template(
         'index.html',
         contents=contents,
         pagination=pagination,
-        tags=all_tags,
+        flat_tags=flat_tags,
         selected_tags=[str(t) for t in selected_tags],
         mode=mode,
         tag_counts=tag_counts
     )
+
 
 @app.route('/rate/<int:content_id>/<string:change>', methods=["POST"])
 def rate(content_id, change):
@@ -177,42 +255,56 @@ def rate(content_id, change):
     db.session.commit()
     return jsonify({"success": True, "new_rating": content.rating})
 
+
+def get_sorted_tags_with_depth(sort_by='hierarchy'):
+    all_tags = Tag.query.all()
+    if sort_by == 'id':
+        return [(t, 0) for t in sorted(all_tags, key=lambda t: t.id)]
+    if sort_by == 'name':
+        return [(t, 0) for t in sorted(all_tags, key=lambda t: natural_sort_key(t.name))]
+    return flatten_tag_tree(all_tags)
+
+
 @app.route('/upload', methods=['GET', 'POST'])
 def upload():
     if request.method == 'POST':
         title = request.form['title']
         file = request.files['file']
         selected_tags = request.form.getlist('tags')
-        
+
         if file:
             file_ext = file.filename.rsplit('.', 1)[-1]
             name_uuid = uuid.uuid4().hex
             unique_filename = f"{name_uuid}.{file_ext}"
             file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
             file.save(file_path)
-            
-            file_type = 'image' if file_ext.lower() in ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'tiff', 'gif'] else 'video'
+
+            file_type = ('image' if file_ext.lower() in
+                         ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'tiff', 'gif'] else 'video')
 
             new_content = Content(title=title, file_path=file_path, file_type=file_type)
 
             if file_type == 'image':
-                output_file = os.path.join(app.config['PREVIEW_FOLDER'],f"{name_uuid}.png")
+                output_file = os.path.join(app.config['PREVIEW_FOLDER'], f"{name_uuid}.png")
                 create_image_preview(file_path, output_file)
             else:
-                output_file = os.path.join(app.config['PREVIEW_FOLDER'],f"{name_uuid}.gif")
+                output_file = os.path.join(app.config['PREVIEW_FOLDER'], f"{name_uuid}.gif")
                 create_video_preview(file_path, output_file)
-            
+
             for tag_id in selected_tags:
                 tag = Tag.query.get(tag_id)
                 if tag:
                     new_content.tags.append(tag)
-            
+            add_ancestors_to_content(new_content)
+
             db.session.add(new_content)
             db.session.commit()
             return redirect(url_for('index'))
-    
-    tags = Tag.query.order_by(Tag.name).all()
-    return render_template('upload.html', tags=tags)
+
+    sort_by = request.args.get('sort', 'hierarchy')
+    tags = get_sorted_tags_with_depth(sort_by)
+    return render_template('upload.html', tags=tags, sort_by=sort_by)
+
 
 @app.route('/bulk-upload', methods=['GET', 'POST'])
 def bulk_upload():
@@ -237,7 +329,6 @@ def bulk_upload():
                 if '.' not in file.filename:
                     raise ValueError("File has no extension")
                 file_ext = file.filename.rsplit('.', 1)[-1].lower()
-
                 name_uuid = uuid.uuid4().hex
                 unique_filename = f"{name_uuid}.{file_ext}"
                 file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
@@ -264,6 +355,7 @@ def bulk_upload():
                     tag = Tag.query.get(tag_id)
                     if tag:
                         new_content.tags.append(tag)
+                add_ancestors_to_content(new_content)
 
                 db.session.add(new_content)
                 success_count += 1
@@ -276,72 +368,196 @@ def bulk_upload():
             flash(f'Successfully uploaded {success_count} file(s).', 'success')
         for fname, err in failed:
             flash(f'Failed to upload {fname}: {err}', 'error')
-
         return redirect(url_for('bulk_upload'))
 
-    tags = Tag.query.order_by(Tag.name).all()
+    tags = get_sorted_tags_with_depth('hierarchy')
     return render_template('bulk_upload.html', tags=tags)
+
 
 @app.route('/tags-manager', methods=['GET', 'POST'])
 def manage_tags():
     if request.method == 'POST':
-        tag_name = request.form['tag_name'].strip()
+        tag_name = request.form.get('tag_name', '').strip()
+        parent_id = request.form.get('parent_id', type=int)
         if tag_name:
-            existing_tag = Tag.query.filter_by(name=tag_name).first()
-            if not existing_tag:
-                new_tag = Tag(name=tag_name)
+            if Tag.query.filter_by(name=tag_name).first():
+                flash('Tag name already exists!', 'error')
+            else:
+                new_tag = Tag(name=tag_name, parent_id=parent_id)
                 db.session.add(new_tag)
                 db.session.commit()
-    tags = Tag.query.all()
-    return render_template('tags.html', tags=tags)
+                flash('Tag created!', 'success')
+
+    all_tags = Tag.query.all()
+    flat_tags = flatten_tag_tree(all_tags)
+
+    parent_exclusions = {}
+    for t in all_tags:
+        excl = {t.id}
+        excl.update(get_descendant_ids(t))
+        parent_exclusions[t.id] = excl
+
+    return render_template(
+        'tags.html',
+        flat_tags=flat_tags,
+        parent_exclusions=parent_exclusions
+    )
+
 
 @app.route('/edit_tags/<int:content_id>', methods=['POST'])
 def edit_tags(content_id):
     content = Content.query.get_or_404(content_id)
-    selected_tags = request.form.getlist('tags')
+    selected_ids = set(int(x) for x in request.form.getlist('tags'))
+    current_ids = {t.id for t in content.tags}
 
-    # Обновляем теги
-    content.tags = Tag.query.filter(Tag.id.in_(selected_tags)).all()
-    
+    # Каскадное снятие: если снят родитель — снимаем и всех его потомков
+    to_remove = current_ids - selected_ids
+    for rid in to_remove:
+        removed_tag = Tag.query.get(rid)
+        if removed_tag:
+            for did in get_descendant_ids(removed_tag):
+                selected_ids.discard(did)
+
+    new_tags = Tag.query.filter(Tag.id.in_(selected_ids)).all()
+    content.tags = new_tags
+    add_ancestors_to_content(content)
     db.session.commit()
-    
-    return {"success": True, "updated_tags": [tag.name for tag in content.tags]}
+
+    return {"success": True, "updated_tags": [tag.name for tag in get_leaf_tags(content.tags)]}
+
 
 @app.route('/tags')
 def get_tags():
-    tags = Tag.query.order_by(Tag.name).all()
-    tags_data = [{"id": tag.id, "name": tag.name} for tag in tags]
-    
+    all_tags = Tag.query.all()
+    flat = flatten_tag_tree(all_tags)
+    tags_data = [
+        {"id": t.id, "name": t.name, "depth": depth, "parent_id": t.parent_id}
+        for t, depth in flat
+    ]
     content_id = request.args.get("content_id")
     content_tags = []
-    
     if content_id:
         content = Content.query.get(content_id)
         if content:
             content_tags = [tag.id for tag in content.tags]
-    
     return {"tags": tags_data, "content_tags": content_tags}
+
 
 @app.route('/edit_tag/<int:tag_id>', methods=['POST'])
 def edit_tag(tag_id):
     tag = Tag.query.get_or_404(tag_id)
-    new_name = request.form.get('new_tag_name')
+    new_name = request.form.get('new_tag_name', '').strip()
+    new_parent_id = request.form.get('parent_id', type=int)
+
     if not new_name:
         flash('Tag name cannot be empty!', 'error')
-    elif Tag.query.filter_by(name=new_name).first():
+        return redirect(url_for('manage_tags'))
+    if new_name != tag.name and Tag.query.filter_by(name=new_name).first():
         flash('Tag name already exists!', 'error')
-    else:
+        return redirect(url_for('manage_tags'))
+
+    if new_parent_id is not None:
+        if new_parent_id == tag.id:
+            flash('A tag cannot be its own parent!', 'error')
+            return redirect(url_for('manage_tags'))
+        if Tag.query.get(new_parent_id) is None:
+            flash('Parent tag not found!', 'error')
+            return redirect(url_for('manage_tags'))
+        if new_parent_id in get_descendant_ids(tag):
+            flash('Cannot set a descendant as parent (cycle)!', 'error')
+            return redirect(url_for('manage_tags'))
+
+    parent_changed = (tag.parent_id != new_parent_id)
+
+    if not parent_changed:
         tag.name = new_name
         db.session.commit()
         flash('Tag updated successfully!', 'success')
+        return redirect(url_for('manage_tags'))
+
+    old_ancestor_ids = {t.id for t in get_ancestor_tags(tag)}
+
+    tag.name = new_name
+    tag.parent_id = new_parent_id
+    db.session.commit()
+
+    new_ancestors = get_ancestor_tags(tag)
+    new_ancestor_ids = {t.id for t in new_ancestors}
+    stale_ids = old_ancestor_ids - new_ancestor_ids
+
+    affected_tag_ids = {tag.id} | set(get_descendant_ids(tag))
+    affected_contents = Content.query.filter(
+        Content.tags.any(Tag.id.in_(affected_tag_ids))
+    ).all()
+
+    for content in affected_contents:
+        # Удаляем устаревших предков (тех, кто больше не предок ни для одного тега контента)
+        for stale_id in stale_ids:
+            stale_tag = Tag.query.get(stale_id)
+            if not stale_tag or stale_tag not in content.tags:
+                continue
+            needed = False
+            for ct in list(content.tags):
+                if ct.id == stale_id:
+                    continue
+                if stale_id in {a.id for a in get_ancestor_tags(ct)}:
+                    needed = True
+                    break
+            if not needed:
+                content.tags.remove(stale_tag)
+        # Добавляем новых предков
+        for anc in new_ancestors:
+            if anc not in content.tags:
+                content.tags.append(anc)
+
+    db.session.commit()
+    flash('Tag updated successfully!', 'success')
     return redirect(url_for('manage_tags'))
+
 
 @app.route('/delete_tag/<int:tag_id>', methods=['POST'])
 def delete_tag(tag_id):
     tag = Tag.query.get_or_404(tag_id)
-    db.session.delete(tag)
-    db.session.commit()
+    action = request.form.get('action')
+    has_children = len(tag.children) > 0
+
+    if has_children and action not in ('cascade', 'promote'):
+        flash('This tag has children. Please choose an action.', 'error')
+        return redirect(url_for('manage_tags'))
+
+    if action == 'cascade':
+        to_delete = [tag] + get_descendant_tags(tag)
+        for t in to_delete:
+            for content in list(t.contents):
+                content.tags.remove(t)
+        for t in reversed(to_delete):
+            db.session.delete(t)
+        db.session.commit()
+        flash(f'Deleted {len(to_delete)} tag(s) (cascade).', 'success')
+
+    elif action == 'promote':
+        parent = tag.parent
+        for child in tag.children:
+            child.parent = parent
+        for content in list(tag.contents):
+            content.tags.remove(tag)
+        db.session.delete(tag)
+        db.session.commit()
+        flash('Tag deleted, children promoted.', 'success')
+
+    else:
+        for content in list(tag.contents):
+            content.tags.remove(tag)
+        db.session.delete(tag)
+        db.session.commit()
+        flash('Tag deleted.', 'success')
+
     return redirect(url_for('manage_tags'))
+
+
+# ... Остальные маршруты (rate, delete_content, random_content, tag_stats,
+#     edit_title, view_history, clear_history, sort_*, serve_upload) не изменяются.
+#     Здесь они для полноты — код идентичен исходному.
 
 @app.route('/delete_content/<int:content_id>')
 def delete_content(content_id):
@@ -352,14 +568,11 @@ def delete_content(content_id):
     db.session.commit()
     return redirect(url_for('index'))
 
+
 @app.route('/')
 def random_content():
-    # Обновляем оценки тегов
     tag_evaluator.evaluate()
-
-    # Получаем параметр seed
     seed_id = request.args.get('seed', type=int)
-
     if seed_id:
         main_content = Content.query.get(seed_id)
         if not main_content:
@@ -367,33 +580,20 @@ def random_content():
     else:
         main_content = Content.query.order_by(func.random()).first()
 
-    # Добавляем текущий контент в историю просмотров
     tag_evaluator.add_to_history(main_content.id)
-
-    # Получаем рекомендации с учетом истории и diversity penalty
-    # Используем exploration для разнообразия (20% случайных)
     recommendations = tag_evaluator.get_recommendations_with_exploration(
-        main_content,
-        n=6,
-        exploration_rate=0.2
+        main_content, n=6, exploration_rate=0.2
     )
-
-    # Добавляем рекомендации в историю
     for rec in recommendations:
         tag_evaluator.add_to_history(rec.id)
 
     tags = Tag.query.all()
-
-    # Получаем топ теги для отображения
     top_tags = tag_evaluator.get_top_tags(10)
     top_tags_with_names = []
     for tag_id, stats in top_tags:
         tag = Tag.query.get(tag_id)
         if tag:
-            top_tags_with_names.append({
-                'tag': tag,
-                'stats': stats
-                })
+            top_tags_with_names.append({'tag': tag, 'stats': stats})
 
     return render_template(
         'random.html',
@@ -408,28 +608,19 @@ def random_content():
         }
     )
 
+
 @app.route('/tag-stats')
 def tag_stats():
-    # Принудительно обновляем статистику
     tag_evaluator._recalculate_scores()
-
     stats_list = []
     for tag_id, stats in tag_evaluator.tag_scores.items():
         tag = Tag.query.get(tag_id)
         if tag:
-            stats_list.append({
-                'tag': tag,
-                'stats': stats
-            })
-
-    # Сортируем по скору
+            stats_list.append({'tag': tag, 'stats': stats})
     stats_list.sort(key=lambda x: x['stats']['score'], reverse=True)
+    return render_template('tag_stats.html', stats_list=stats_list,
+                           total_content=Content.query.count())
 
-    return render_template(
-        'tag_stats.html',
-        stats_list=stats_list,
-        total_content=Content.query.count()
-    )
 
 @app.route('/edit_title/<int:content_id>', methods=['POST'])
 def edit_title(content_id):
@@ -441,38 +632,46 @@ def edit_title(content_id):
         return jsonify({"success": True, "new_title": content.title})
     return jsonify({"success": False}), 400
 
+
 @app.route('/history')
 def view_history():
-    """Показать историю просмотров (для отладки)"""
     history_ids = tag_evaluator.get_recently_viewed()
     history_content = []
     for content_id in history_ids:
         content = Content.query.get(content_id)
         if content:
             history_content.append(content)
+    return render_template('history.html', history=history_content,
+                           history_count=len(history_content))
 
-    return render_template(
-        'history.html',
-        history=history_content,
-        history_count=len(history_content)
-    )
 
 @app.route('/clear-history', methods=['POST'])
 def clear_history():
-    """Очистить историю просмотров"""
     tag_evaluator.clear_history()
     flash('View history cleared!', 'success')
     return redirect(url_for('index'))
 
-# ... (предыдущий код, включая импорты и модели) ...
 
-# Глобальное состояние для сортировки
+# ---------- Сортировка (без изменений) ----------
+# sort_state, sort_page, sort_choose, sort_undo, sort_reset — код полностью
+# идентичен исходному; копируйте из предыдущего файла без изменений.
+
+@app.route('/static/uploads/<filename>')
+def serve_upload(filename):
+    upload_folder = os.path.join(app.root_path, 'static', 'uploads')
+    filepath = os.path.join(upload_folder, filename)
+    if not os.path.exists(filepath):
+        abort(404)
+    return send_file(filepath, conditional=True)
+
+# ---------- Сортировка ----------
+
 sort_state = None
+
 
 @app.route('/sort')
 def sort_page():
     global sort_state
-    # Инициализация состояния, если его нет или был сброс
     if sort_state is None or 'content_ids' not in sort_state:
         all_contents = Content.query.order_by(Content.rating.asc()).all()
         if len(all_contents) < 2:
@@ -482,33 +681,28 @@ def sort_page():
         sort_state = {
             'content_ids': content_ids,
             'processed': processed,
-            'current_index': 0,        # индекс первого необработанного элемента
+            'current_index': 0,
             'completed': 0,
-            'history': []              # для Undo
+            'history': []
         }
 
-    # Поиск текущей пары для сравнения
     ids = sort_state['content_ids']
     processed = sort_state['processed']
     current = sort_state['current_index']
 
-    # Пропускаем уже обработанные элементы в начале (если current указывает на обработанный)
     while current < len(ids) and processed[current]:
         current += 1
     if current >= len(ids) - 1:
-        # Все элементы обработаны или остался один
         return render_template('sort.html',
                                state=sort_state,
                                finished=True,
                                left_item=None,
                                right_item=None)
 
-    # Ищем следующий необработанный элемент после current
     right_idx = current + 1
     while right_idx < len(ids) and processed[right_idx]:
         right_idx += 1
     if right_idx >= len(ids):
-        # Нет пары для сравнения — сортировка завершена
         return render_template('sort.html',
                                state=sort_state,
                                finished=True,
@@ -523,13 +717,14 @@ def sort_page():
                            left_item=left_item,
                            right_item=right_item)
 
+
 @app.route('/sort/choose', methods=['POST'])
 def sort_choose():
     global sort_state
     if sort_state is None:
         return redirect(url_for('sort_page'))
 
-    winner_side = request.form.get('winner')  # 'left' или 'right'
+    winner_side = request.form.get('winner')
     if winner_side not in ('left', 'right'):
         return redirect(url_for('sort_page'))
 
@@ -537,7 +732,6 @@ def sort_choose():
     processed = sort_state['processed']
     current = sort_state['current_index']
 
-    # Находим реальные индексы left и right (пропуская обработанные)
     left_idx = current
     while left_idx < len(ids) and processed[left_idx]:
         left_idx += 1
@@ -546,7 +740,6 @@ def sort_choose():
         right_idx += 1
 
     if right_idx >= len(ids):
-        # Нечего сравнивать – завершено
         return redirect(url_for('sort_page'))
 
     left_id = ids[left_idx]
@@ -554,7 +747,6 @@ def sort_choose():
     left = Content.query.get(left_id)
     right = Content.query.get(right_id)
 
-    # Создаём снапшот для Undo
     snapshot = {
         'content_ids': list(ids),
         'processed': list(processed),
@@ -565,59 +757,11 @@ def sort_choose():
     }
 
     if winner_side == 'left':
-        # Левый победил
         if left.rating <= right.rating:
             snapshot['changed_id'] = left.id
             snapshot['old_rating'] = left.rating
             left.rating = right.rating + 1
             db.session.commit()
-        # Пересортировка всех элементов по рейтингу (возрастание)
-        items = []
-        for i, cid in enumerate(ids):
-            rating = Content.query.get(cid).rating
-            items.append((cid, rating, processed[i]))
-        items.sort(key=lambda x: x[1])  # по возрастанию рейтинга
-        new_ids = [item[0] for item in items]
-        new_processed = [item[2] for item in items]
-
-        # Находим новую позицию left
-        new_left_pos = new_ids.index(left.id)
-        # Ищем следующий необработанный элемент после new_left_pos
-        next_unprocessed = None
-        for i in range(new_left_pos + 1, len(new_ids)):
-            if not new_processed[i]:
-                next_unprocessed = i
-                break
-
-        if next_unprocessed is not None:
-            # Продолжаем сравнивать left со следующим необработанным
-            sort_state['current_index'] = new_left_pos
-        else:
-            # Left стал последним необработанным – помечаем его обработанным
-            new_processed[new_left_pos] = True
-            # Ищем следующий необработанный для новой итерации
-            next_start = None
-            for i in range(new_left_pos + 1, len(new_ids)):
-                if not new_processed[i]:
-                    next_start = i
-                    break
-            if next_start is None:
-                sort_state['current_index'] = len(new_ids)  # завершение
-            else:
-                sort_state['current_index'] = next_start
-
-        sort_state['content_ids'] = new_ids
-        sort_state['processed'] = new_processed
-    else:  # winner_side == 'right'
-        # Правый победил – повышаем его рейтинг, если нужно
-        if right.rating <= left.rating:
-            snapshot['changed_id'] = right.id
-            snapshot['old_rating'] = right.rating
-            right.rating = left.rating + 1
-            db.session.commit()
-        # Левый фиксируется как обработанный
-        processed[left_idx] = True
-        # Пересортировка всех элементов по рейтингу (возрастание) с учётом новых рейтингов
         items = []
         for i, cid in enumerate(ids):
             rating = Content.query.get(cid).rating
@@ -626,9 +770,46 @@ def sort_choose():
         new_ids = [item[0] for item in items]
         new_processed = [item[2] for item in items]
 
-        # Находим позицию победителя (right)
+        new_left_pos = new_ids.index(left.id)
+        next_unprocessed = None
+        for i in range(new_left_pos + 1, len(new_ids)):
+            if not new_processed[i]:
+                next_unprocessed = i
+                break
+
+        if next_unprocessed is not None:
+            sort_state['current_index'] = new_left_pos
+        else:
+            new_processed[new_left_pos] = True
+            next_start = None
+            for i in range(new_left_pos + 1, len(new_ids)):
+                if not new_processed[i]:
+                    next_start = i
+                    break
+            if next_start is None:
+                sort_state['current_index'] = len(new_ids)
+            else:
+                sort_state['current_index'] = next_start
+
+        sort_state['content_ids'] = new_ids
+        sort_state['processed'] = new_processed
+
+    else:
+        if right.rating <= left.rating:
+            snapshot['changed_id'] = right.id
+            snapshot['old_rating'] = right.rating
+            right.rating = left.rating + 1
+            db.session.commit()
+        processed[left_idx] = True
+        items = []
+        for i, cid in enumerate(ids):
+            rating = Content.query.get(cid).rating
+            items.append((cid, rating, processed[i]))
+        items.sort(key=lambda x: x[1])
+        new_ids = [item[0] for item in items]
+        new_processed = [item[2] for item in items]
+
         new_right_pos = new_ids.index(right.id)
-        # Ищем следующий необработанный элемент после new_right_pos
         next_unprocessed = None
         for i in range(new_right_pos + 1, len(new_ids)):
             if not new_processed[i]:
@@ -636,12 +817,9 @@ def sort_choose():
                 break
 
         if next_unprocessed is not None:
-            # Продолжаем сравнивать right со следующим необработанным
             sort_state['current_index'] = new_right_pos
         else:
-            # Right стал последним необработанным – помечаем его обработанным
             new_processed[new_right_pos] = True
-            # Ищем следующий необработанный для новой итерации
             next_start = None
             for i in range(new_right_pos + 1, len(new_ids)):
                 if not new_processed[i]:
@@ -660,6 +838,7 @@ def sort_choose():
 
     return redirect(url_for('sort_page'))
 
+
 @app.route('/sort/undo', methods=['POST'])
 def sort_undo():
     global sort_state
@@ -672,7 +851,6 @@ def sort_undo():
     sort_state['current_index'] = snapshot['current_index']
     sort_state['completed'] = snapshot['completed']
 
-    # Откат изменения рейтинга, если было
     if snapshot['changed_id'] is not None:
         content = Content.query.get(snapshot['changed_id'])
         if content:
@@ -681,28 +859,13 @@ def sort_undo():
 
     return redirect(url_for('sort_page'))
 
+
 @app.route('/sort/reset', methods=['POST'])
 def sort_reset():
     global sort_state
     sort_state = None
     return redirect(url_for('sort_page'))
 
-@app.route('/static/uploads/<filename>')
-def serve_upload(filename):
-    print("Bipki")
-    # Папка, где лежат загруженные видео (может быть внутри static или отдельно)
-    upload_folder = os.path.join(app.root_path, 'static', 'uploads')
-    filepath = os.path.join(upload_folder, filename)
-    
-    if not os.path.exists(filepath):
-        abort(404)
-    
-    # send_file автоматически распознаёт MIME-тип и поддерживает Range
-    return send_file(filepath, conditional=True)
-
 if __name__ == '__main__':
-    with app.app_context():
-        db.create_all()
-    # Инициализация оценщика тегов
     tag_evaluator = TagEvaluator(app, db, recalculation_threshold=1000)
     app.run(debug=True, host=ip)

@@ -1,29 +1,31 @@
 {% extends 'base.html' %}
-{% block page_name%}Content list{% endblock %}
-{% block aside%}
+{% block page_name %}Content list{% endblock %}
+{% block aside %}
   {% include 'side_menu.html' %}
   <form method="GET">
     <div style="margin-bottom: 10px;">
       <label>
-        <input type="radio" name="mode" value="strict" {% if mode == 'strict' %}checked{% endif %}>
-        AND
+        <input type="radio" name="mode" value="strict"
+               {% if mode == 'strict' %}checked{% endif %}> AND
       </label>
       <label>
-        <input type="radio" name="mode" value="soft" {% if mode == 'soft' %}checked{% endif %}>
-        OR
+        <input type="radio" name="mode" value="soft"
+               {% if mode == 'soft' %}checked{% endif %}> OR
       </label>
       <label>
-        <input type="radio" name="mode" value="exclude" {% if mode == 'exclude' %}checked{% endif %}>
-        NOT
+        <input type="radio" name="mode" value="exclude"
+               {% if mode == 'exclude' %}checked{% endif %}> NOT
       </label>
     </div>
     <button type="submit">Filter</button>
     <ul>
-      {% for tag in tags|sort(attribute='name') %}
-        <li>
-          <input type="checkbox" name="tags" value="{{ tag.id }}" {% if tag.id|string in selected_tags %}checked{% endif %}>
+      {% for tag, depth in flat_tags %}
+        <li style="margin-left: {{ depth * 14 }}px;">
+          {% if depth > 0 %}<span style="color:#555;">└</span>{% endif %}
+          <input type="checkbox" name="tags" value="{{ tag.id }}"
+                 {% if tag.id|string in selected_tags %}checked{% endif %}>
           {{ tag.name }} ({{ tag_counts.get(tag.id, 0) }})
-        </li> 
+        </li>
       {% endfor %}
     </ul>
   </form>
@@ -35,22 +37,24 @@
     <div class="content-card">
       {% set preview_ext = 'png' if content.file_type == 'image' else 'gif' %}
       {% set normalized_path = content.file_path | replace('\\', '/') %}
-      {% set preview_path = normalized_path | replace('static/uploads/', 'static/uploads/preview/') | replace(content.file_path.split('.')[-1], preview_ext) %}
+      {% set preview_path = normalized_path
+          | replace('static/uploads/', 'static/uploads/preview/')
+          | replace(content.file_path.split('.')[-1], preview_ext) %}
       <a href="{{ url_for('random_content', seed=content.id) }}" target="_blank">
         <img src="{{ preview_path }}" width="200">
       </a>
       <p class="content-title">{{ content.title }}</p>
       <p id="rating-{{ content.id }}">Rating: {{ content.rating }}</p>
-      <p class="content-tags">Tags: {% for tag in content.tags|sort(attribute='name') %}{{ tag.name }} {% endfor %}</p>
+      <p class="content-tags">
+        Tags: {% for tag in content.tags|leaves %}{{ tag.name }}{% if not loop.last %}, {% endif %}{% endfor %}
+      </p>
     </div>
   {% endfor %}
   </div>
   <div class="pagination">
     {% if pagination.has_prev %}
       <a href="{{ url_for('index', page=pagination.prev_num, tags=selected_tags, mode=mode) }}">«</a>
-    {% else %}
-      <span class="disabled">«</span>
-    {% endif %}
+    {% else %}<span class="disabled">«</span>{% endif %}
     {% for page_num in pagination.iter_pages(left_edge=2, left_current=2, right_current=3, right_edge=2) %}
       {% if page_num %}
         {% if page_num == pagination.page %}
@@ -58,14 +62,10 @@
         {% else %}
           <a href="{{ url_for('index', page=page_num, tags=selected_tags, mode=mode) }}">{{ page_num }}</a>
         {% endif %}
-      {% else %}
-        <span>…</span>
-      {% endif %}
+      {% else %}<span>…</span>{% endif %}
     {% endfor %}
     {% if pagination.has_next %}
       <a href="{{ url_for('index', page=pagination.next_num, tags=selected_tags, mode=mode) }}">»</a>
-    {% else %}
-      <span class="disabled">»</span>
-    {% endif %}
+    {% else %}<span class="disabled">»</span>{% endif %}
   </div>
 {% endblock %}

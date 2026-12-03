@@ -2,32 +2,85 @@
 {% block page_name %}Manage tags{% endblock %}
 {% block content %}
   <h2>Add New Tag</h2>
-  <form action="{{ url_for('manage_tags') }}" method="post">
-    <input type="text" name="tag_name" required>
-    <button type="submit">Add Tag</button>
+  <form action="{{ url_for('manage_tags') }}" method="post"
+        style="display:flex; gap:8px; align-items:center; margin-bottom:20px;">
+    <input type="text" name="tag_name" required placeholder="Tag name"
+           style="padding:6px 8px; background:#1a1a1a; color:#D8D8D8;
+                  border:1px solid #444; border-radius:4px;">
+    <select name="parent_id"
+            style="padding:6px 8px; background:#1a1a1a; color:#D8D8D8;
+                   border:1px solid #444; border-radius:4px; max-width:260px;">
+      <option value="">— No parent (root) —</option>
+      {% for t, depth in flat_tags %}
+        <option value="{{ t.id }}">{{ '· ' * depth }}{{ t.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" style="padding:6px 14px; background:#007bff; color:#fff;
+            border:none; border-radius:4px; cursor:pointer;">Add Tag</button>
   </form>
+
   <h2>Edit tags</h2>
-  <table border="1">
-    <tr>
-      <th>ID</th>
-      <th>Name</th>
-      <th>Action</th>
-      <th>Edit</th>
+  <table border="1" style="border-collapse:collapse; width:100%;">
+    <tr style="background:#222;">
+      <th style="padding:6px;">ID</th>
+      <th style="padding:6px; text-align:left;">Name</th>
+      <th style="padding:6px;">Rename &amp; re-parent</th>
+      <th style="padding:6px;">Delete</th>
     </tr>
-    {% for tag in tags %}
+    {% for t, depth in flat_tags %}
       <tr>
-        <td>{{ tag.id }}</td>
-        <td>{{ tag.name }}</td>
-        <td>
-          <form action="{{ url_for('delete_tag', tag_id=tag.id) }}" method="post">
-            <button type="submit">Delete</button>
+        <td style="padding:4px 6px;">{{ t.id }}</td>
+        <td style="padding:4px 6px; white-space:nowrap;">
+          {% for i in range(depth) %}&nbsp;&nbsp;&nbsp;{% endfor %}
+          {% if depth > 0 %}<span style="color:#666;">└</span> {% endif %}{{ t.name }}
+        </td>
+        <td style="padding:4px 6px;">
+          <form action="{{ url_for('edit_tag', tag_id=t.id) }}" method="post"
+                style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <input type="text" name="new_tag_name" value="{{ t.name }}" required
+                   style="padding:4px 6px; background:#1a1a1a; color:#D8D8D8;
+                          border:1px solid #444; border-radius:4px; width:140px;">
+            <select name="parent_id"
+                    style="padding:4px 6px; background:#1a1a1a; color:#D8D8D8;
+                           border:1px solid #444; border-radius:4px; max-width:220px;">
+              <option value="" {% if not t.parent_id %}selected{% endif %}>— No parent —</option>
+              {% for pt, pdepth in flat_tags %}
+                {% if pt.id not in parent_exclusions[t.id] %}
+                  <option value="{{ pt.id }}"
+                          {% if t.parent_id == pt.id %}selected{% endif %}>
+                    {{ '· ' * pdepth }}{{ pt.name }}
+                  </option>
+                {% endif %}
+              {% endfor %}
+            </select>
+            <button type="submit"
+                    style="padding:4px 10px; background:#007bff; color:#fff;
+                           border:none; border-radius:4px; cursor:pointer;">Save</button>
           </form>
         </td>
-        <td>
-          <form action="{{ url_for('edit_tag', tag_id=tag.id) }}" method="post">
-            <input type="text" name="new_tag_name" value="{{ tag.name }}" required>
-            <button type="submit">Update</button>
-          </form>
+        <td style="padding:4px 6px;">
+          {% if t.children %}
+            <form action="{{ url_for('delete_tag', tag_id=t.id) }}" method="post"
+                  style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <select name="action"
+                      style="padding:4px 6px; background:#1a1a1a; color:#D8D8D8;
+                             border:1px solid #444; border-radius:4px;">
+                <option value="cascade">Delete with all descendants</option>
+                <option value="promote">Delete, promote children</option>
+              </select>
+              <button type="submit"
+                      onclick="return confirm('Confirm deletion of «{{ t.name }}»?');"
+                      style="padding:4px 10px; background:#b33; color:#fff;
+                             border:none; border-radius:4px; cursor:pointer;">Delete</button>
+            </form>
+          {% else %}
+            <form action="{{ url_for('delete_tag', tag_id=t.id) }}" method="post">
+              <button type="submit"
+                      onclick="return confirm('Delete «{{ t.name }}»?');"
+                      style="padding:4px 10px; background:#b33; color:#fff;
+                             border:none; border-radius:4px; cursor:pointer;">Delete</button>
+            </form>
+          {% endif %}
         </td>
       </tr>
     {% endfor %}
